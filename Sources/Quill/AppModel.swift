@@ -45,6 +45,10 @@ final class AppModel: ObservableObject {
     @Published var lastTiming: String?
     @Published var accessibilityTrusted = false
     @Published var microphoneGranted = false
+    /// Option was down when a menu began opening; the menu shows its developer items until it closes.
+    /// SwiftUI builds the menu bar menu once, so the body can't read the modifier keys itself.
+    @Published var developerMenu = false
+    private var menuObservers: [NSObjectProtocol] = []
     /// Live words in the bubble while holding; off = the bubble shows only where the paste will go.
     @Published var livePreview = UserDefaults.standard.object(forKey: "livePreview") as? Bool ?? true {
         didSet { UserDefaults.standard.set(livePreview, forKey: "livePreview") }
@@ -74,17 +78,30 @@ final class AppModel: ObservableObject {
 
     init() {
         Log.write("launch")
+        let center = NotificationCenter.default
+        menuObservers = [
+            center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                let option = NSEvent.modifierFlags.contains(.option)
+                MainActor.assumeIsolated { if self?.developerMenu != option { self?.developerMenu = option } }
+            },
+            center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.developerMenu == true { self?.developerMenu = false } }
+            },
+        ]
         Task { await start() }
     }
 
     private func start() async {
         LoginItem.followMove()
-        microphoneGranted = await Permissions.requestMicrophone()
-        if microphoneGranted {
-            do { try recorder.warmUp(); Log.write("mic warm") }
-            catch { Log.write("mic warm-up failed: \(error)") }
+        // On a first run the welcome window asks for each permission, with its reason; later runs ask here.
+        let firstRun = !UserDefaults.standard.bool(forKey: "onboardingDone")
+        if firstRun {
+            microphoneGranted = Permissions.microphoneGranted()
+            if microphoneGranted { warmMicrophone() }
+        } else {
+            await requestMicrophone()
         }
-        accessibilityTrusted = Permissions.accessibility(prompt: true)
+        accessibilityTrusted = Permissions.accessibility(prompt: !firstRun)
         startHotkeyWhenTrusted()
 
         state = .loading("speech model (first run downloads it)")
@@ -97,6 +114,22 @@ final class AppModel: ObservableObject {
             Log.write("model load failed: \(error)")
             state = .failed("model: \(error.localizedDescription)")
         }
+    }
+
+    /// Asks for the microphone if undecided, then opens the warm mic (once).
+    func requestMicrophone() async {
+        microphoneGranted = await Permissions.requestMicrophone()
+        if microphoneGranted { warmMicrophone() }
+    }
+
+    private var micWarmed = false
+
+    private func warmMicrophone() {
+        guard !micWarmed else { return }
+        micWarmed = true
+        bubble.levelSource = { [recorder] in recorder.level }
+        do { try recorder.warmUp(); Log.write("mic warm") }
+        catch { Log.write("mic warm-up failed: \(error)") }
     }
 
     /// The tap needs Accessibility; poll until it's granted, then install it.
