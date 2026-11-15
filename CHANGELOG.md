@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2 (2026-11-15)
+
+- The welcome window and Settings say plainly that Quill listens only while the feather is red.
+- The mic stays ready for five minutes after you dictate (Settings: Off, 30 seconds, 1 minute, 5 minutes), so back-to-back dictations start instantly; then it closes and the indicator goes off.
+
 ## 0.4.1 (2026-11-14)
 
 - The microphone opens only while you hold the key (or while a meeting records), so the mic indicator is off when Quill is idle. The bubble appears once audio is flowing: that's the cue to speak.
