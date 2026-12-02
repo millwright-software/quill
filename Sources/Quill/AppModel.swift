@@ -78,7 +78,12 @@ final class AppModel: ObservableObject {
     private(set) var lastAudio: [Float]?
 
     private let recorder = Recorder()
-    lazy var meetings = Meetings(recorder: recorder)
+    lazy var meetings: Meetings = {
+        let meetings = Meetings(recorder: recorder)
+        meetings.onRecordingStarted = { [weak self] in self?.meter.run() }
+        return meetings
+    }()
+    let meter = MicMeter()
     private let bubble = Bubble()
     private var liveTask: Task<Void, Never>?
     private let transcriber = Transcriber()
@@ -93,10 +98,16 @@ final class AppModel: ObservableObject {
         menuObservers = [
             center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
                 let option = NSEvent.modifierFlags.contains(.option)
-                MainActor.assumeIsolated { if self?.developerMenu != option { self?.developerMenu = option } }
+                MainActor.assumeIsolated {
+                    self?.meter.paused = true
+                    if self?.developerMenu != option { self?.developerMenu = option }
+                }
             },
             center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { if self?.developerMenu == true { self?.developerMenu = false } }
+                MainActor.assumeIsolated {
+                    self?.meter.paused = false
+                    if self?.developerMenu == true { self?.developerMenu = false }
+                }
             },
         ]
         Task { await start() }
@@ -140,6 +151,10 @@ final class AppModel: ObservableObject {
         micWarmed = true
         bubble.levelSource = { [recorder] in recorder.level }
         recorder.onFirstBuffer = { [weak self] in self?.listening() }
+        meter.configure(
+            active: { [weak self] in self?.state == .listening || self?.meetings.isRecording == true },
+            level: { [recorder] in recorder.level }
+        )
         recorder.prepare()
         Log.write("mic ready (opens only while the key is held)")
     }
@@ -173,6 +188,8 @@ final class AppModel: ObservableObject {
         microphoneGranted = Permissions.microphoneGranted()
     }
 
+    func inputDeviceChanged() { recorder.inputDeviceChanged() }
+
     // MARK: Hold to talk
 
     private func press() {
@@ -192,6 +209,7 @@ final class AppModel: ObservableObject {
     /// The first audio has arrived: show the bubble now, so it means "speak".
     private func listening() {
         guard state == .listening, let pressedAt else { return }
+        meter.run()
         bubble.show(target: appName(targetPID))
         if livePreview { startLiveText() }
         Log.write("listening \(ms(since: pressedAt)) ms after the press")

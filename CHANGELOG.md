@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Uses the MacBook's built-in microphone, not whatever macOS has as the default (Bluetooth headphones no longer move it); choose another in Settings → Microphone.
+- Fixed the mic getting stuck after a Bluetooth or sleep change until Quill was relaunched: every mic open now starts a fresh audio engine.
+- The red menu-bar feather follows your voice, while you hold the key and while a meeting records.
+
 ## 0.4.3 (2026-11-18)
 
 - Fixed a crash when opening the menu-bar menu (the menu could rebuild itself while opening until the app ran out of stack). The meeting line in the menu shows the start time instead of a live timer.

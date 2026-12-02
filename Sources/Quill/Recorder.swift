@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import ObjCGuard
 import FluidAudio
 
@@ -12,7 +13,10 @@ final class Recorder {
     static let sampleRate: Double = 16_000
     private static let preRollSeconds: Double = 0.5
 
-    private let engine = AVAudioEngine()
+    // Replaced on every open: a reused engine keeps the last device's format, and after a Bluetooth
+    // or sleep change every restart failed with "Input HW format and tap format not matching"
+    // until Quill was relaunched (70 tries on 12/2).
+    private var engine = AVAudioEngine()
     private let lock = NSLock()
     private var preRoll: [Float] = []
     private var samples: [Float] = []
@@ -74,8 +78,11 @@ final class Recorder {
     private var restartWork: DispatchWorkItem?
     private var restartAttempt = 0
 
-    /// Watches for input device changes; the mic itself opens on demand (`start`, `startFile`).
-    func prepare() {
+    /// The mic itself opens on demand (`start`, `startFile`); each engine is watched for device changes.
+    func prepare() {}
+
+    private func observe(_ engine: AVAudioEngine) {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in
@@ -85,6 +92,12 @@ final class Recorder {
             self.restartAttempt = 0
             self.scheduleRestart(after: 0.3)
         }
+    }
+
+    /// The input device changed in Settings: reopen the mic on it if it's open now.
+    func inputDeviceChanged() {
+        guard engine.isRunning else { return }
+        do { try startEngine() } catch { Log.write("mic reopen failed: \(error.localizedDescription)") }
     }
 
     /// A device change arrives as a burst of notifications while the old device is still going away
@@ -109,10 +122,20 @@ final class Recorder {
     }
 
     private func startEngine() throws {
-        engine.stop()
-        let input = engine.inputNode
+        let old = engine
+        old.stop()
         var guardError: NSError?
-        _ = QuillTryObjC({ input.removeTap(onBus: 0) }, &guardError)
+        _ = QuillTryObjC({ old.inputNode.removeTap(onBus: 0) }, &guardError)
+        engine = AVAudioEngine()
+        observe(engine)
+        let input = engine.inputNode
+        // The built-in mic (or the one chosen in Settings), not whatever macOS has as the default.
+        if let device = AudioDevices.preferredInput(), let unit = input.audioUnit {
+            var id = device.id
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                              &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+            if status != noErr { Log.write("mic: couldn't select \(device.name) (\(status)); using the default input") }
+        }
         let format = input.outputFormat(forBus: 0)
         // Mid-change the input can report no channels or no rate; installing a tap then throws.
         guard format.sampleRate > 0, format.channelCount > 0 else { throw RecorderError.noInput }

@@ -12,7 +12,7 @@ struct QuillApp: App {
         MenuBarExtra {
             MenuContent(model: model)
         } label: {
-            MenuBarIcon(model: model, meetings: model.meetings)
+            MenuBarIcon(model: model, meetings: model.meetings, meter: model.meter)
         }
         .menuBarExtraStyle(.menu)
 
@@ -32,6 +32,7 @@ struct QuillApp: App {
 struct MenuBarIcon: View {
     @ObservedObject var model: AppModel
     @ObservedObject var meetings: Meetings
+    @ObservedObject var meter: MicMeter
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -40,14 +41,11 @@ struct MenuBarIcon: View {
     }
 
     private var image: NSImage {
-        let dictating = model.state == .listening || model.state == .transcribing || model.state == .held
-        if !dictating {
-            if meetings.isRecording, let mark = NSImage(systemSymbolName: "record.circle", accessibilityDescription: "Recording a meeting") {
-                mark.isTemplate = true
-                return mark
-            }
-            if meetings.isTranscribing { return QuillState.transcribing.menuBarImage }
+        // Listening, or a meeting recording: the feather in red, brighter as you speak.
+        if model.state == .listening || (meetings.isRecording && model.state != .transcribing && model.state != .held) {
+            return MicMeter.redFeather(step: meter.step)
         }
+        if meetings.isTranscribing && model.state == .idle { return QuillState.transcribing.menuBarImage }
         return model.state.menuBarImage
     }
 }

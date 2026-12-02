@@ -43,12 +43,16 @@ final class Meetings: ObservableObject {
     var isRecording: Bool { if case .recording = phase { true } else { false } }
     var isTranscribing: Bool { if case .transcribing = phase { true } else { false } }
 
+    /// Lets the menu-bar meter start following the mic.
+    var onRecordingStarted: (() -> Void)?
+
     func start() {
         do {
             let folder = try recorder.start()
             lastFolder = folder
             lastTranscript = nil
             phase = .recording(since: Date())
+            onRecordingStarted?()
             Log.write("meeting recording started")
             Self.askToNotify()
         } catch {
