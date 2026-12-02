@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.4 (2026-12-02)
 
 - Pressing the key never stalls the app any more: the mic opens in the background (it used to freeze Quill for up to 1.2 s, so a press could be missed), and an engine is kept ready with the mic off, so audio starts about 0.2 s after the press.
 - Uses the MacBook's built-in microphone, not whatever macOS has as the default (Bluetooth headphones no longer move it); choose another in Settings → Microphone.
