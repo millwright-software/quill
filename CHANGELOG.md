@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4 (2026-12-02)
+
+- Pressing the key never stalls the app any more: the mic opens in the background (it used to freeze Quill for up to 1.2 s, so a press could be missed), and an engine is kept ready with the mic off, so audio starts about 0.2 s after the press.
+- Uses the MacBook's built-in microphone, not whatever macOS has as the default (Bluetooth headphones no longer move it); choose another in Settings → Microphone.
+- Fixed the mic getting stuck after a Bluetooth or sleep change until Quill was relaunched: every mic open now starts a fresh audio engine.
+- The red menu-bar feather follows your voice, while you hold the key and while a meeting records.
+
 ## 0.4.3 (2026-11-18)
 
 - Fixed a crash when opening the menu-bar menu (the menu could rebuild itself while opening until the app ran out of stack). The meeting line in the menu shows the start time instead of a live timer.
