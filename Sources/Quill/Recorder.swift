@@ -76,6 +76,8 @@ final class Recorder {
     }
 
     private var restartWork: DispatchWorkItem?
+    /// The device the current engine was opened on (nil: the system default).
+    private var openDevice: AudioDeviceID?
     private var restartAttempt = 0
 
     /// The mic itself opens on demand (`start`, `startFile`); each engine is watched for device changes.
@@ -87,10 +89,18 @@ final class Recorder {
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in
             guard let self, self.needed else { return }
-            Log.write("audio configuration changed; restarting the mic")
-            self.onRecovery?(true)
-            self.restartAttempt = 0
-            self.scheduleRestart(after: 0.3)
+            // Selecting the mic on a new engine reports a configuration change of its own; restarting
+            // on it looped every ~0.8 s (12/2). Settle, then restart only if the engine really stopped
+            // or our mic went away.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self, self.needed else { return }
+                let wanted = AudioDevices.preferredInput()?.id
+                if self.engine.isRunning, wanted == nil || wanted == self.openDevice { return }
+                Log.write("audio configuration changed; restarting the mic")
+                self.onRecovery?(true)
+                self.restartAttempt = 0
+                self.scheduleRestart(after: 0)
+            }
         }
     }
 
@@ -130,11 +140,13 @@ final class Recorder {
         observe(engine)
         let input = engine.inputNode
         // The built-in mic (or the one chosen in Settings), not whatever macOS has as the default.
+        openDevice = nil
         if let device = AudioDevices.preferredInput(), let unit = input.audioUnit {
             var id = device.id
             let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                               &id, UInt32(MemoryLayout<AudioDeviceID>.size))
-            if status != noErr { Log.write("mic: couldn't select \(device.name) (\(status)); using the default input") }
+            if status == noErr { openDevice = device.id }
+            else { Log.write("mic: couldn't select \(device.name) (\(status)); using the default input") }
         }
         let format = input.outputFormat(forBus: 0)
         // Mid-change the input can report no channels or no rate; installing a tap then throws.
