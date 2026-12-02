@@ -151,6 +151,12 @@ final class AppModel: ObservableObject {
         micWarmed = true
         bubble.levelSource = { [recorder] in recorder.level }
         recorder.onFirstBuffer = { [weak self] in self?.listening() }
+        recorder.onOpenFailed = { [weak self] error in
+            guard let self, self.state == .listening else { return }
+            self.stopLiveText()
+            self.bubble.hide()
+            self.state = .failed("microphone: \(error.localizedDescription)")
+        }
         meter.configure(
             active: { [weak self] in self?.state == .listening || self?.meetings.isRecording == true },
             level: { [recorder] in recorder.level }

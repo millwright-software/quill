@@ -47,67 +47,98 @@ final class Recorder {
     var onFirstBuffer: (() -> Void)?
     private var awaitingFirstBuffer = false
 
-    /// The mic has a reason to be open: a dictation in progress or a meeting recording.
+    /// All engine work happens on this queue, never the main thread: opening the mic took 1.2 s cold
+    /// (12/2), and on the main thread it froze the app until after the key had been released.
+    private let audioQueue = DispatchQueue(label: "quill.mic", qos: .userInteractive)
+
+    /// Called on the main queue when the mic couldn't be opened for a dictation.
+    var onOpenFailed: ((Error) -> Void)?
+
+    /// The mic has a reason to be open: a dictation, a meeting, or the warm time after a dictation.
     private var needed: Bool {
-        lock.lock(); let c = capturing; lock.unlock()
+        lock.lock(); let c = capturing, w = warm; lock.unlock()
         fileLock.lock(); let m = segmentSource != nil; fileLock.unlock()
-        return c || m || warm
+        return c || m || w
     }
 
     /// How long the mic stays open after a dictation (Settings; 0 = close on release).
     static var keepWarmSeconds: Double {
         UserDefaults.standard.object(forKey: "micWarmSeconds") as? Double ?? 300
     }
-    private var warm = false
-    private var coolWork: DispatchWorkItem?
+    private var warm = false                    // under `lock`
+    private var coolWork: DispatchWorkItem?     // main queue
 
     /// Keeps the mic open for `keepWarmSeconds` more, then closes it if nothing else needs it.
     private func stayWarm() {
         coolWork?.cancel()
         let seconds = Self.keepWarmSeconds
-        guard seconds > 0 else { warm = false; closeIfIdle(); return }
-        warm = true
+        lock.lock(); warm = seconds > 0; lock.unlock()
+        guard seconds > 0 else { closeIfIdle(); return }
         let work = DispatchWorkItem { [weak self] in
-            self?.warm = false
-            self?.closeIfIdle()
+            guard let self else { return }
+            self.lock.lock(); self.warm = false; self.lock.unlock()
+            self.closeIfIdle()
         }
         coolWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
+    // The rest of this state belongs to `audioQueue`.
     private var restartWork: DispatchWorkItem?
     /// The device the current engine was opened on (nil: the system default).
     private var openDevice: AudioDeviceID?
     private var restartAttempt = 0
+    /// The current engine has its mic selected and its tap in place but hasn't started: a press only
+    /// has to start it. The mic itself (and macOS's indicator) stays off until then.
+    private var built = false
 
-    /// The mic itself opens on demand (`start`, `startFile`); each engine is watched for device changes.
-    func prepare() {}
+    /// Gets an engine ready for the first press.
+    func prepare() {
+        audioQueue.async { [weak self] in self?.prebuild() }
+    }
+
+    private func prebuild() {
+        do { try build() } catch {
+            built = false
+            Log.write("mic: couldn't get ready (\(error.localizedDescription)); will build on the press")
+        }
+    }
 
     private func observe(_ engine: AVAudioEngine) {
         if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
-            guard let self, self.needed else { return }
             // Selecting the mic on a new engine reports a configuration change of its own; restarting
             // on it looped every ~0.8 s (12/2). Settle, then restart only if the engine really stopped
             // or our mic went away.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self, self.needed else { return }
+            self?.audioQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self else { return }
+                guard self.needed else {
+                    // Idle: the ready engine may be stale now; build a fresh one for the next press.
+                    if self.built { self.prebuild() }
+                    return
+                }
                 let wanted = AudioDevices.preferredInput()?.id
                 if self.engine.isRunning, wanted == nil || wanted == self.openDevice { return }
                 Log.write("audio configuration changed; restarting the mic")
-                self.onRecovery?(true)
+                DispatchQueue.main.async { self.onRecovery?(true) }
                 self.restartAttempt = 0
                 self.scheduleRestart(after: 0)
             }
         }
     }
 
-    /// The input device changed in Settings: reopen the mic on it if it's open now.
+    /// The input device changed in Settings: reopen the mic on it if it's open, else get it ready.
     func inputDeviceChanged() {
-        guard engine.isRunning else { return }
-        do { try startEngine() } catch { Log.write("mic reopen failed: \(error.localizedDescription)") }
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            if self.engine.isRunning {
+                do { try self.build(); try self.run() } catch { Log.write("mic reopen failed: \(error.localizedDescription)") }
+            } else {
+                self.prebuild()
+            }
+        }
     }
 
     /// A device change arrives as a burst of notifications while the old device is still going away
@@ -117,10 +148,11 @@ final class Recorder {
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.needed else { return }
             do {
-                try self.startEngine()
+                try self.build()
+                try self.run()
                 if self.restartAttempt > 0 { Log.write("mic back after \(self.restartAttempt) retries") }
                 self.restartAttempt = 0
-                self.onRecovery?(false)
+                DispatchQueue.main.async { self.onRecovery?(false) }
             } catch {
                 self.restartAttempt += 1
                 Log.write("mic restart failed (try \(self.restartAttempt)): \(error.localizedDescription)")
@@ -128,14 +160,29 @@ final class Recorder {
             }
         }
         restartWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        audioQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func startEngine() throws {
+    /// Opens the mic if it isn't open: starts the ready engine, or builds a fresh one if that fails.
+    private func open() throws {
+        guard !engine.isRunning else { return }
+        if built {
+            do { try run(); return } catch {
+                Log.write("mic: the ready engine didn't start (\(error.localizedDescription)); building a fresh one")
+            }
+        }
+        try build()
+        try run()
+    }
+
+    /// A fresh engine (a reused one keeps the old device's format), the mic selected, the tap installed,
+    /// prepared but not started.
+    private func build() throws {
         let old = engine
         old.stop()
         var guardError: NSError?
         _ = QuillTryObjC({ old.inputNode.removeTap(onBus: 0) }, &guardError)
+        built = false
         engine = AVAudioEngine()
         observe(engine)
         let input = engine.inputNode
@@ -155,56 +202,81 @@ final class Recorder {
         rollSegment()
         guardError = nil
         let installed = QuillTryObjC({ input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            self.writeToFile(buffer)
-            guard let channel = buffer.floatChannelData?[0] else { return }
-            let chunk = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
-            var sum: Float = 0
-            for x in chunk { sum += x * x }
-            self.lock.lock()
-            self.rms = chunk.isEmpty ? 0 : (sum / Float(chunk.count)).squareRoot()
-            if self.capturing, self.awaitingFirstBuffer {
-                self.awaitingFirstBuffer = false
-                DispatchQueue.main.async { self.onFirstBuffer?() }
-            }
-            if self.capturing {
-                self.samples.append(contentsOf: chunk)
-            } else {
-                self.preRoll.append(contentsOf: chunk)
-                let keep = Int(self.inputRate * Self.preRollSeconds)
-                if self.preRoll.count > keep { self.preRoll.removeFirst(self.preRoll.count - keep) }
-            }
-            self.lock.unlock()
+            self?.receive(buffer)
         } }, &guardError)
         guard installed else { throw RecorderError.tap(guardError?.localizedDescription ?? "unknown") }
         engine.prepare()
-        try engine.start()
+        built = true
     }
 
+    private func run() throws {
+        var startError: Error?
+        var guardError: NSError?
+        let ok = QuillTryObjC({
+            do { try self.engine.start() } catch { startError = error }
+        }, &guardError)
+        built = false   // once started (or failed), this engine is spent; closing builds a fresh one
+        if let startError { throw startError }
+        if !ok { throw RecorderError.tap(guardError?.localizedDescription ?? "start failed") }
+    }
+
+    private func receive(_ buffer: AVAudioPCMBuffer) {
+        writeToFile(buffer)
+        guard let channel = buffer.floatChannelData?[0] else { return }
+        let chunk = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+        var sum: Float = 0
+        for x in chunk { sum += x * x }
+        lock.lock()
+        rms = chunk.isEmpty ? 0 : (sum / Float(chunk.count)).squareRoot()
+        if capturing, awaitingFirstBuffer {
+            awaitingFirstBuffer = false
+            DispatchQueue.main.async { self.onFirstBuffer?() }
+        }
+        if capturing {
+            samples.append(contentsOf: chunk)
+        } else {
+            preRoll.append(contentsOf: chunk)
+            let keep = Int(inputRate * Self.preRollSeconds)
+            if preRoll.count > keep { preRoll.removeFirst(preRoll.count - keep) }
+        }
+        lock.unlock()
+    }
+
+    /// Starts a capture. Returns at once; the mic opens in the background, `onFirstBuffer` says when
+    /// audio is flowing, and `onOpenFailed` if it can't open.
     func start() throws {
         lock.lock()
-        samples = preRoll        // non-empty only when a meeting already has the mic open
+        samples = preRoll        // non-empty only when the mic was already open (warm or a meeting)
         preRoll.removeAll()
         capturing = true
         awaitingFirstBuffer = true
         rms = 0
         lock.unlock()
-        if !engine.isRunning {
-            do { try startEngine() } catch {
-                lock.lock(); capturing = false; awaitingFirstBuffer = false; lock.unlock()
-                throw error
+        audioQueue.async { [weak self] in
+            guard let self, self.needed else { return }
+            do { try self.open() } catch {
+                self.lock.lock()
+                let wasCapturing = self.capturing
+                self.capturing = false
+                self.awaitingFirstBuffer = false
+                self.lock.unlock()
+                Log.write("mic couldn't open: \(error.localizedDescription)")
+                if wasCapturing { DispatchQueue.main.async { self.onOpenFailed?(error) } }
             }
         }
     }
 
-    /// Closes the mic when nothing needs it any more.
+    /// Closes the mic when nothing needs it any more, and gets a fresh engine ready for the next press.
     private func closeIfIdle() {
-        guard !needed, engine.isRunning else { return }
-        restartWork?.cancel()
-        engine.stop()
-        var guardError: NSError?
-        _ = QuillTryObjC({ self.engine.inputNode.removeTap(onBus: 0) }, &guardError)
-        lock.lock(); preRoll.removeAll(); rms = 0; lock.unlock()
+        audioQueue.async { [weak self] in
+            guard let self, !self.needed, self.engine.isRunning else { return }
+            self.restartWork?.cancel()
+            self.engine.stop()
+            var guardError: NSError?
+            _ = QuillTryObjC({ self.engine.inputNode.removeTap(onBus: 0) }, &guardError)
+            self.lock.lock(); self.preRoll.removeAll(); self.rms = 0; self.lock.unlock()
+            self.prebuild()
+        }
     }
 
     /// The capture so far, at 16 kHz, without stopping it. `lastSeconds` trims to the tail.
@@ -245,7 +317,9 @@ final class Recorder {
         segment = nil
         segmentFailed = false
         fileLock.unlock()
-        if !engine.isRunning { try startEngine() }
+        audioQueue.async { [weak self] in
+            do { try self?.open() } catch { Log.write("meeting: the mic couldn't open: \(error.localizedDescription)") }
+        }
     }
 
     /// Stops writing and closes the file. Dictation is untouched.
