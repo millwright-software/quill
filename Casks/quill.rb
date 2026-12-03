@@ -1,6 +1,6 @@
 cask "quill" do
-  version "0.4.3"
-  sha256 "b5bfe640bce618db7711c38211c11938d751d84f628d7b78e4f13de7a0a8c289"
+  version "0.4.5"
+  sha256 "7b168f6ca66bfb0f948544bc7b4ba900fc5c13e9601883028f689b02f0c134d8"
 
   url "https://github.com/millwright-software/quill/releases/download/v#{version}/Quill.zip"
   name "Quill"

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.5 (2026-12-03)
+
+- Back to 0.4.3's microphone code, which worked for weeks: 0.4.4's mic changes (forcing the built-in mic, opening it in the background) caused missed and silent presses on 12/2.
+- Kept one narrow fix: if the mic won't open, or won't reopen after a Bluetooth or sleep change, Quill retries on a brand-new audio engine instead of failing until it's relaunched.
+- Kept: the red menu-bar feather follows your voice while dictating and during meetings.
+
 ## 0.4.4 (2026-12-02)
 
 - Pressing the key never stalls the app any more: the mic opens in the background (it used to freeze Quill for up to 1.2 s, so a press could be missed), and an engine is kept ready with the mic off, so audio starts about 0.2 s after the press.

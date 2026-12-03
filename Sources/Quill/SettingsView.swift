@@ -5,7 +5,6 @@ import SwiftUI
 struct SettingsView: View {
     @State private var meetingEngine = MeetingEngine.saved
     @State private var micWarmSeconds = Recorder.keepWarmSeconds
-    @State private var micUID = AudioDevices.chosenUID
     @ObservedObject var model: AppModel
     @State private var loginStatus = SMAppService.mainApp.status
     @State private var loginError: String?
@@ -22,14 +21,6 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Dictation") {
-                Picker("Microphone", selection: $micUID) {
-                    Text("Built-in microphone (recommended)").tag("")
-                    ForEach(AudioDevices.allInputs().filter { !$0.builtIn }) { Text($0.name).tag($0.uid) }
-                }
-                .onChange(of: micUID) { _, uid in
-                    AudioDevices.chosenUID = uid
-                    model.inputDeviceChanged()
-                }
                 Toggle("Live preview while talking", isOn: $model.livePreview)
                 Picker("Keep the mic ready after dictating", selection: $micWarmSeconds) {
                     Text("Off").tag(0.0)
