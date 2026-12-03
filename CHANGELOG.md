@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- If the mic opens but no sound arrives within a second, Quill builds a fresh audio engine and tries again, and says so if it's still silent (on 12/2 the mic looked open and delivered nothing until it was quit).
-- A fresh mic engine after the Mac wakes from sleep.
+- Back to 0.4.3's microphone code, which worked for weeks: 0.4.4's mic changes (forcing the built-in mic, opening it in the background) caused missed and silent presses on 12/2.
+- Kept one narrow fix: if the mic won't open, or won't reopen after a Bluetooth or sleep change, Quill retries on a brand-new audio engine instead of failing until it's relaunched.
+- Kept: the red menu-bar feather follows your voice while dictating and during meetings.
 
 ## 0.4.4 (2026-12-02)
 
