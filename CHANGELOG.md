@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.5 (2026-12-03)
 
 - Back to 0.4.3's microphone code, which worked for weeks: 0.4.4's mic changes (forcing the built-in mic, opening it in the background) caused missed and silent presses on 12/2.
 - Kept one narrow fix: if the mic won't open, or won't reopen after a Bluetooth or sleep change, Quill retries on a brand-new audio engine instead of failing until it's relaunched.
