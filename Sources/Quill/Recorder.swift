@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import AudioToolbox
 import ObjCGuard
@@ -92,9 +93,26 @@ final class Recorder {
     /// has to start it. The mic itself (and macOS's indicator) stays off until then.
     private var built = false
 
-    /// Gets an engine ready for the first press.
+    private var wakeObserver: NSObjectProtocol?
+
+    /// Gets an engine ready for the first press, and a fresh one after every wake from sleep (an
+    /// engine prepared or running before sleep can report itself running and deliver nothing).
     func prepare() {
         audioQueue.async { [weak self] in self?.prebuild() }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            self?.audioQueue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self else { return }
+                Log.write("mac woke; fresh mic engine")
+                if self.engine.isRunning, self.needed {
+                    do { try self.build(); try self.run() } catch { Log.write("mic reopen after wake failed: \(error.localizedDescription)") }
+                } else {
+                    if self.engine.isRunning { self.engine.stop() }
+                    self.prebuild()
+                }
+            }
+        }
     }
 
     private func prebuild() {
@@ -254,7 +272,10 @@ final class Recorder {
         lock.unlock()
         audioQueue.async { [weak self] in
             guard let self, self.needed else { return }
-            do { try self.open() } catch {
+            do {
+                try self.open()
+                self.watchForAudio(attempt: 1)
+            } catch {
                 self.lock.lock()
                 let wasCapturing = self.capturing
                 self.capturing = false
@@ -264,6 +285,36 @@ final class Recorder {
                 if wasCapturing { DispatchQueue.main.async { self.onOpenFailed?(error) } }
             }
         }
+    }
+
+    /// The mic can report itself running and deliver nothing (12/2, 20:59: an engine that looked open,
+    /// after sleep or while another app held the input). If a capture gets no audio within a second,
+    /// build a fresh engine; if that's silent too, say so instead of failing quietly.
+    private func watchForAudio(attempt: Int) {
+        audioQueue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); let waiting = self.capturing && self.awaitingFirstBuffer; self.lock.unlock()
+            guard waiting else { return }
+            if attempt == 1 {
+                Log.write("mic: no audio 1 s after the press; building a fresh engine")
+                do { try self.build(); try self.run(); self.watchForAudio(attempt: 2) } catch {
+                    Log.write("mic: fresh engine failed: \(error.localizedDescription)")
+                    self.giveUp(RecorderError.silent)
+                }
+            } else {
+                Log.write("mic: still no audio from \(AudioDevices.preferredInput()?.name ?? "the default input")")
+                self.giveUp(RecorderError.silent)
+            }
+        }
+    }
+
+    private func giveUp(_ error: Error) {
+        lock.lock()
+        let wasCapturing = capturing
+        capturing = false
+        awaitingFirstBuffer = false
+        lock.unlock()
+        if wasCapturing { DispatchQueue.main.async { self.onOpenFailed?(error) } }
     }
 
     /// Closes the mic when nothing needs it any more, and gets a fresh engine ready for the next press.
@@ -363,11 +414,13 @@ final class Recorder {
 enum RecorderError: LocalizedError {
     case noInput
     case tap(String)
+    case silent
 
     var errorDescription: String? {
         switch self {
         case .noInput: "no microphone input right now"
         case .tap(let why): "couldn't open the mic: \(why)"
+        case .silent: "the mic is on but no sound is arriving (another app may be using it)"
         }
     }
 }

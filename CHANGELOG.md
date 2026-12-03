@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- If the mic opens but no sound arrives within a second, Quill builds a fresh audio engine and tries again, and says so if it's still silent (on 12/2 the mic looked open and delivered nothing until it was quit).
+- A fresh mic engine after the Mac wakes from sleep.
+
 ## 0.4.4 (2026-12-02)
 
 - Pressing the key never stalls the app any more: the mic opens in the background (it used to freeze Quill for up to 1.2 s, so a press could be missed), and an engine is kept ready with the mic off, so audio starts about 0.2 s after the press.
