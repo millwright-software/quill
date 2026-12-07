@@ -47,7 +47,9 @@ spctl -a -vv build/Quill.app
 
 git tag "v$VERSION"
 git push origin "v$VERSION"
-gh release create "v$VERSION" "$ZIP" --title "Quill $VERSION" --generate-notes
+# The release notes are this version's CHANGELOG section (GitHub's generated notes name contributors' accounts).
+NOTES=$(awk -v v="$VERSION" '$0 ~ "^## "v" " {on=1; next} /^## / {on=0} on' CHANGELOG.md)
+gh release create "v$VERSION" "$ZIP" --title "Quill $VERSION" --notes "${NOTES:-Quill $VERSION}"
 echo "released v$VERSION"
 
 # The Homebrew cask needs the zip's hash. Update the local file; the tap repo is pushed by hand.
