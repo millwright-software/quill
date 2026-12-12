@@ -34,11 +34,11 @@ Hold **Right Option**, speak, release. The text is pasted where the cursor is. Y
 
 ## Meetings
 
-Choose **Start Meeting Recording** from the menu and **Stop** when you're done. Quill records your microphone and the Mac's system audio (the other people on the call) as separate tracks. The first time, macOS asks for System Audio Recording permission.
+Choose **Start Recording** from the menu and **Stop** when you're done. Quill records your microphone and the Mac's system audio (the other people on the call) as separate tracks. The first time, macOS asks for System Audio Recording permission.
 
 Each meeting is saved in `~/Desktop/Quill Meetings/<date time>/`. Recording is crash-safe: audio goes to `.caf` files (`mic.caf`, `system.caf`, plus numbered segments if a track restarts) that stay readable even if Quill quits mid-meeting, and a device change such as AirPods connecting does not end the recording.
 
-After you stop, Quill offers to transcribe. By default it uses Parakeet, the model dictation already has, so an hour of audio takes about a minute. Settings → Meetings switches to Whisper Large v3 Turbo instead (about 1.5 GB, downloaded once, plus a one-time 10–15 minute Neural Engine compile on first use). The result is `transcript.md`, timestamped, with your words labeled **Me** and everyone else **Them**.
+When you stop, the recording is saved, with no prompt. Quill doesn't transcribe recordings: open the folder in whatever transcription tool you like.
 
 ## Privacy
 
@@ -46,7 +46,7 @@ After you stop, Quill offers to transcribe. By default it uses Parakeet, the mod
 - The only network traffic is the one-time model downloads from Hugging Face.
 - Dictation audio is held in memory only and never written to disk.
 - Quill keeps only your last dictation, in memory, so a stolen focus can't lose it. There is no history, by design.
-- Meeting audio and transcripts are saved on your Mac, in the folder above, and nowhere else.
+- Meeting audio is saved on your Mac, in the folder above, and nowhere else.
 
 ## Requirements
 
@@ -62,7 +62,7 @@ cd quill
 scripts/build.sh --run      # builds, installs /Applications/Quill.app, launches it
 ```
 
-The first build fetches the Swift packages (FluidAudio, WhisperKit). Models download on first use as described above.
+The first build fetches the Swift package (FluidAudio). Models download on first use as described above.
 
 `build.sh` signs with the Developer ID it is configured for when the Mac has it, otherwise ad-hoc; set `QUILL_SIGN_IDENTITY` to use your own. Ad-hoc builds work, but macOS asks for the permissions again after each rebuild. Models live in `~/Library/Application Support/` (`FluidAudio`, `Quill/Models`); the log is `~/Library/Logs/Quill.log` (timings and counts, never your words).
 
@@ -72,6 +72,6 @@ Maintainers: `scripts/release.sh <version>` builds, signs with the Developer ID,
 
 ## Credits and license
 
-MIT (see `LICENSE`). Speech models: NVIDIA Parakeet TDT 0.6B v2 (CC-BY-4.0) via FluidAudio (Apache-2.0); Whisper Large v3 Turbo via WhisperKit (MIT). System-audio capture is adapted from humanitas-labs/quill (MIT).
+MIT (see `LICENSE`). Speech models: NVIDIA Parakeet TDT 0.6B v2 (CC-BY-4.0) via FluidAudio (Apache-2.0). System-audio capture is adapted from humanitas-labs/quill (MIT).
 
 Questions or problems: support@millwrightsoftware.com

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.6 (2026-12-12)
+
+- The microphone no longer breaks when the speakers change. Quill used to record through an audio engine that tied the mic to the current speakers, so connecting a Bluetooth speaker could make the next dictation fail, and once left the mic stopping and starting many times a second (a flashing mic indicator and a busy CPU). Quill now opens the mic on its own, input only, and speaker changes don't touch it.
+- Recording: the menu says **Start Recording** and **Stop Recording**, and stopping no longer asks to transcribe; the recording is saved. If the Mac's audio track came out silent, a notification says how to allow it.
+- Recordings are no longer transcribed inside Quill: they're saved as audio for whatever transcription tool you prefer. Quill's speech model is for live dictation only, and Whisper is gone from the app (10 MB down to 7 MB).
+
 ## 0.4.5 (2026-12-03)
 
 - Back to 0.4.3's microphone code, which worked for weeks: 0.4.4's mic changes (forcing the built-in mic, opening it in the background) caused missed and silent presses on 12/2.

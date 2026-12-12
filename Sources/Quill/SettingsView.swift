@@ -3,7 +3,6 @@ import SwiftUI
 
 /// The Settings window: hotkey, live preview, launch at login, engine, permissions.
 struct SettingsView: View {
-    @State private var meetingEngine = MeetingEngine.saved
     @State private var micWarmSeconds = Recorder.keepWarmSeconds
     @ObservedObject var model: AppModel
     @State private var loginStatus = SMAppService.mainApp.status
@@ -47,12 +46,6 @@ struct SettingsView: View {
             }
             Section("Speech") {
                 LabeledContent("Dictation", value: "Parakeet TDT v2 (English)")
-                Picker("Meetings", selection: $meetingEngine) {
-                    ForEach(MeetingEngine.allCases) { Text($0.name).tag($0) }
-                }
-                .onChange(of: meetingEngine) { _, engine in
-                    UserDefaults.standard.set(engine.rawValue, forKey: "meetingEngine")
-                }
             }
             Section("Permissions") {
                 permissionRow("Microphone", granted: model.microphoneGranted, open: Permissions.openMicrophoneSettings)

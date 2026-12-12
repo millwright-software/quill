@@ -2,25 +2,22 @@ import AVFoundation
 import AppKit
 import UserNotifications
 
-/// Meeting mode from the menu: record the mic and the Mac's audio as two tracks, then offer to
-/// transcribe them with Whisper Large v3 Turbo. Dictation keeps working during a meeting.
+/// Recording from the menu: the mic and the Mac's audio as two tracks, saved to a folder for
+/// transcribing later with other tools. Dictation keeps working while it records.
 @MainActor
 final class Meetings: ObservableObject {
     enum Phase: Equatable {
         case idle
         case recording(since: Date)
-        case transcribing(String)
         case failed(String)
     }
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var lastFolder: URL?
-    @Published private(set) var lastTranscript: URL?
     /// How the recording is going; `statusText` is the line for the menu.
     @Published private(set) var status: MeetingStatus = .ok
 
     private let recorder: MeetingRecorder
-    private let transcriber = MeetingTranscriber()
 
     init(recorder: Recorder) {
         self.recorder = MeetingRecorder(recorder: recorder)
@@ -41,7 +38,6 @@ final class Meetings: ObservableObject {
     }
 
     var isRecording: Bool { if case .recording = phase { true } else { false } }
-    var isTranscribing: Bool { if case .transcribing = phase { true } else { false } }
 
     /// Lets the menu-bar meter start following the mic.
     var onRecordingStarted: (() -> Void)?
@@ -50,7 +46,6 @@ final class Meetings: ObservableObject {
         do {
             let folder = try recorder.start()
             lastFolder = folder
-            lastTranscript = nil
             phase = .recording(since: Date())
             onRecordingStarted?()
             Log.write("meeting recording started")
@@ -68,67 +63,8 @@ final class Meetings: ObservableObject {
         let systemTracks = MeetingFiles.segments(in: folder).filter { $0.track == "system" }.map(\.url)
         let silent = systemTracks.allSatisfy(Self.isSilent)
         Log.write("meeting recording stopped after \(Int(duration)) s, system audio \(silent ? "silent" : "present")")
-        offerTranscription(folder: folder, duration: duration, systemSilent: silent)
-    }
-
-    // MARK: Transcription
-
-    private func offerTranscription(folder: URL, duration: TimeInterval, systemSilent: Bool) {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Meeting saved (\(Self.clock(duration)))"
-        var info = "Desktop › Quill Meetings › \(folder.lastPathComponent)\n\n"
-        switch MeetingEngine.saved {
-        case .parakeet:
-            info += "Transcribe it now? With Parakeet, an hour of audio takes about a minute."
-        case .whisper:
-            info += "Transcribe it now with Whisper Large v3 Turbo? About a minute per ten minutes of audio. The very first time, it downloads 1.5 GB and takes 10–15 minutes more to set up."
-        }
-        if systemSilent {
-            info += "\n\nThe Mac's audio track is silent. Fine for an in-person meeting; if this was a call, allow Quill in System Settings › Privacy & Security › Screen & System Audio Recording."
-        }
-        alert.informativeText = info
-        alert.addButton(withTitle: "Transcribe")
-        alert.addButton(withTitle: "Not Now")
-        alert.addButton(withTitle: "Show in Finder")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: transcribe(folder: folder)
-        case .alertThirdButtonReturn: NSWorkspace.shared.activateFileViewerSelecting([folder])
-        default: break
-        }
-    }
-
-    func transcribeLast() {
-        if let lastFolder { transcribe(folder: lastFolder) }
-    }
-
-    private func transcribe(folder: URL) {
-        guard !isTranscribing else { return }
-        phase = .transcribing("Starting…")
-        Task {
-            do {
-                let transcript = try await transcriber.transcribe(folder: folder) { message in
-                    Task { @MainActor [weak self] in
-                        if self?.isTranscribing == true { self?.phase = .transcribing(message) }
-                    }
-                }
-                lastTranscript = transcript
-                phase = .idle
-                NSSound(named: "Glass")?.play()
-                openLastTranscript()
-            } catch {
-                Log.write("meeting transcription failed: \(error)")
-                phase = .failed("transcription: \(error.localizedDescription)")
-            }
-        }
-    }
-
-    /// Opens the transcript without pulling focus from what he's doing.
-    func openLastTranscript() {
-        guard let lastTranscript else { return }
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = false
-        NSWorkspace.shared.open(lastTranscript, configuration: config)
+        // No prompt: the recording is saved, to be transcribed later with other tools.
+        if silent { notifySilentSystemAudio() }
     }
 
     func openFolder() {
@@ -147,6 +83,14 @@ final class Meetings: ObservableObject {
     }
 
     /// A track was lost for good: a sound, a banner if allowed, and the menu line stays.
+    /// The Mac's audio track came out silent: fine in person, but on a call it means the permission is missing.
+    private func notifySilentSystemAudio() {
+        let content = UNMutableNotificationContent()
+        content.title = "Recording saved without the Mac's audio"
+        content.body = "If this was a call, allow Quill in System Settings › Privacy & Security › Screen & System Audio Recording."
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "quill.system-silent", content: content, trigger: nil))
+    }
+
     private func notifyLost(_ track: String) {
         Log.write("meeting: \(track) lost; notifying")
         NSSound(named: "Basso")?.play()

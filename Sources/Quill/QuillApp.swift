@@ -45,7 +45,6 @@ struct MenuBarIcon: View {
         if model.state == .listening || (meetings.isRecording && model.state != .transcribing && model.state != .held) {
             return MicMeter.redFeather(step: meter.step)
         }
-        if meetings.isTranscribing && model.state == .idle { return QuillState.transcribing.menuBarImage }
         return model.state.menuBarImage
     }
 }
@@ -59,25 +58,17 @@ struct MeetingMenu: View {
         switch meetings.phase {
         case .recording(let since):
             // A start time, not a live timer: a ticking Text rebuilds the open menu every second.
-            Text("Recording meeting since \(since, style: .time)")
+            Text("Recording since \(since, style: .time)")
             if let note = meetings.statusText { Text(note) }
-            Button("Stop Meeting Recording") { meetings.stop() }
-        case .transcribing(let progress):
-            Text(progress)
+            Button("Stop Recording") { meetings.stop() }
         case .failed(let why):
-            Text("Meeting: \(why)")
-            Button("Start Meeting Recording") { meetings.start() }
+            Text("Recording: \(why)")
+            Button("Start Recording") { meetings.start() }
         case .idle:
-            Button("Start Meeting Recording") { meetings.start() }
-        }
-        if !meetings.isRecording, !meetings.isTranscribing, meetings.lastFolder != nil, meetings.lastTranscript == nil {
-            Button("Transcribe Last Meeting") { meetings.transcribeLast() }
-        }
-        if meetings.lastTranscript != nil {
-            Button("Open Last Transcript") { meetings.openLastTranscript() }
+            Button("Start Recording") { meetings.start() }
         }
         if developer || meetings.lastFolder != nil {
-            Button("Open Meetings Folder") { meetings.openFolder() }
+            Button("Open Recordings Folder") { meetings.openFolder() }
         }
     }
 }

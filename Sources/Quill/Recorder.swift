@@ -1,5 +1,4 @@
 import AVFoundation
-import ObjCGuard
 import FluidAudio
 
 /// The microphone is open only while it's needed: while the key is held, while a meeting records, and
@@ -12,17 +11,14 @@ final class Recorder {
     static let sampleRate: Double = 16_000
     private static let preRollSeconds: Double = 0.5
 
-    // Replaced only when opening it fails: a reused engine can keep a device's old format after
-    // Bluetooth or sleep changes, and then every reopen failed with "Input HW format and tap format
-    // not matching" until Quill was relaunched (70 tries on 12/2). The normal path is unchanged from 0.4.3.
-    private var engine = AVAudioEngine()
+    // Input only (MicInput): a speaker change can't reach it, which AVAudioEngine's mic couldn't promise.
+    private let mic = MicInput()
     private let lock = NSLock()
     private var preRoll: [Float] = []
     private var samples: [Float] = []
     private var capturing = false
     private var inputRate: Double = 48_000
     private let converter = AudioConverter(sampleRate: Recorder.sampleRate)
-    private var configObserver: NSObjectProtocol?
     private var rms: Float = 0
 
     /// How loud the mic is right now, 0…1 (about -55 dB to -20 dB), for the bubble's glow.
@@ -79,16 +75,10 @@ final class Recorder {
 
     /// Watches for input device changes; the mic itself opens on demand (`start`, `startFile`).
     func prepare() {
-        observe()
-    }
-
-    private func observe() {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-        configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in
-            guard let self, self.needed else { return }
-            Log.write("audio configuration changed; restarting the mic")
+        mic.onBuffer = { [weak self] buffer in self?.receive(buffer) }
+        mic.onChange = { [weak self] why in
+            guard let self, self.needed, self.restartWork == nil else { return }
+            Log.write("\(why); reopening the mic")
             self.onRecovery?(true)
             self.restartAttempt = 0
             self.scheduleRestart(after: 0.3)
@@ -100,16 +90,17 @@ final class Recorder {
     private func scheduleRestart(after delay: TimeInterval) {
         restartWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.needed else { return }
+            guard let self else { return }
+            guard self.needed else { self.restartWork = nil; return }
             do {
                 try self.startEngine()
                 if self.restartAttempt > 0 { Log.write("mic back after \(self.restartAttempt) retries") }
                 self.restartAttempt = 0
+                self.restartWork = nil
                 self.onRecovery?(false)
             } catch {
                 self.restartAttempt += 1
                 Log.write("mic restart failed (try \(self.restartAttempt)): \(error.localizedDescription)")
-                self.replaceEngine()
                 self.scheduleRestart(after: self.restartAttempt < 5 ? 0.5 : 3)
             }
         }
@@ -117,61 +108,33 @@ final class Recorder {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// A brand-new engine, for when the current one won't reopen.
-    private func replaceEngine() {
-        engine.stop()
-        var guardError: NSError?
-        _ = QuillTryObjC({ self.engine.inputNode.removeTap(onBus: 0) }, &guardError)
-        engine = AVAudioEngine()
-        observe()
-        Log.write("mic: replaced the audio engine")
-    }
-
-    /// Opens the mic; if the engine refuses, retries once on a brand-new one.
-    private func openEngine() throws {
-        do { try startEngine() } catch {
-            Log.write("mic open failed (\(error.localizedDescription)); trying a fresh engine")
-            replaceEngine()
-            try startEngine()
-        }
-    }
-
     private func startEngine() throws {
-        engine.stop()
-        let input = engine.inputNode
-        var guardError: NSError?
-        _ = QuillTryObjC({ input.removeTap(onBus: 0) }, &guardError)
-        let format = input.outputFormat(forBus: 0)
-        // Mid-change the input can report no channels or no rate; installing a tap then throws.
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw RecorderError.noInput }
-        lock.lock(); inputRate = format.sampleRate; preRoll.removeAll(); lock.unlock()
+        lock.lock(); preRoll.removeAll(); lock.unlock()
         rollSegment()
-        guardError = nil
-        let installed = QuillTryObjC({ input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            self.writeToFile(buffer)
-            guard let channel = buffer.floatChannelData?[0] else { return }
-            let chunk = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
-            var sum: Float = 0
-            for x in chunk { sum += x * x }
-            self.lock.lock()
-            self.rms = chunk.isEmpty ? 0 : (sum / Float(chunk.count)).squareRoot()
-            if self.capturing, self.awaitingFirstBuffer {
-                self.awaitingFirstBuffer = false
-                DispatchQueue.main.async { self.onFirstBuffer?() }
-            }
-            if self.capturing {
-                self.samples.append(contentsOf: chunk)
-            } else {
-                self.preRoll.append(contentsOf: chunk)
-                let keep = Int(self.inputRate * Self.preRollSeconds)
-                if self.preRoll.count > keep { self.preRoll.removeFirst(self.preRoll.count - keep) }
-            }
-            self.lock.unlock()
-        } }, &guardError)
-        guard installed else { throw RecorderError.tap(guardError?.localizedDescription ?? "unknown") }
-        engine.prepare()
-        try engine.start()
+        try mic.open()
+    }
+
+    private func receive(_ buffer: AVAudioPCMBuffer) {
+        writeToFile(buffer)
+        guard let channel = buffer.floatChannelData?[0] else { return }
+        let chunk = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+        var sum: Float = 0
+        for x in chunk { sum += x * x }
+        lock.lock()
+        inputRate = buffer.format.sampleRate
+        rms = chunk.isEmpty ? 0 : (sum / Float(chunk.count)).squareRoot()
+        if capturing, awaitingFirstBuffer {
+            awaitingFirstBuffer = false
+            DispatchQueue.main.async { self.onFirstBuffer?() }
+        }
+        if capturing {
+            samples.append(contentsOf: chunk)
+        } else {
+            preRoll.append(contentsOf: chunk)
+            let keep = Int(inputRate * Self.preRollSeconds)
+            if preRoll.count > keep { preRoll.removeFirst(preRoll.count - keep) }
+        }
+        lock.unlock()
     }
 
     func start() throws {
@@ -182,8 +145,8 @@ final class Recorder {
         awaitingFirstBuffer = true
         rms = 0
         lock.unlock()
-        if !engine.isRunning {
-            do { try openEngine() } catch {
+        if !mic.isRunning {
+            do { try startEngine() } catch {
                 lock.lock(); capturing = false; awaitingFirstBuffer = false; lock.unlock()
                 throw error
             }
@@ -192,11 +155,10 @@ final class Recorder {
 
     /// Closes the mic when nothing needs it any more.
     private func closeIfIdle() {
-        guard !needed, engine.isRunning else { return }
+        guard !needed, mic.isRunning else { return }
         restartWork?.cancel()
-        engine.stop()
-        var guardError: NSError?
-        _ = QuillTryObjC({ self.engine.inputNode.removeTap(onBus: 0) }, &guardError)
+        restartWork = nil
+        mic.close()
         lock.lock(); preRoll.removeAll(); rms = 0; lock.unlock()
     }
 
@@ -238,7 +200,7 @@ final class Recorder {
         segment = nil
         segmentFailed = false
         fileLock.unlock()
-        if !engine.isRunning { try openEngine() }
+        if !mic.isRunning { try startEngine() }
     }
 
     /// Stops writing and closes the file. Dictation is untouched.
