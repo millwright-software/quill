@@ -333,7 +333,7 @@ private struct BubbleView: View {
         .padding(Self.glowRoom)   // room inside the panel so the glow isn't clipped
     }
 
-    static let glowRoom: CGFloat = 24
+    static let glowRoom: CGFloat = 48   // at full voice the outer glow spreads past 24 pt and was cut off square
     static let glowColor = Color(red: 1.0, green: 0.88, blue: 0.62)   // warm white, a hint of candle
 
     /// The tape: soft grey words entering at the right edge and fading out at the left.

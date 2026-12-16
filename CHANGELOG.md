@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.7 (2026-12-16)
+
+- The bubble's glow no longer shows a square edge when you speak loudly: its window now leaves enough room for the glow at full voice.
+
 ## 0.4.6 (2026-12-12)
 
 - The microphone no longer breaks when the speakers change. Quill used to record through an audio engine that tied the mic to the current speakers, so connecting a Bluetooth speaker could make the next dictation fail, and once left the mic stopping and starting many times a second (a flashing mic indicator and a busy CPU). Quill now opens the mic on its own, input only, and speaker changes don't touch it.
